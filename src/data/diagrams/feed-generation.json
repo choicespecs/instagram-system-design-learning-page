@@ -1,0 +1,49 @@
+{
+  "basic": {
+    "nodes": [
+      { "id": "reader", "label": "Feed Read", "x": 110, "y": 110, "description": "User opens the app; the request needs a newest-first list of posts from everyone they follow." },
+      { "id": "graph", "label": "Follow Graph", "x": 360, "y": 55, "description": "Looked up to get the full list of accounts this user follows — could be thousands of IDs." },
+      { "id": "posts", "label": "Posts Table", "x": 360, "y": 165, "description": "Queried: SELECT * FROM posts WHERE author IN (…thousands of IDs…) ORDER BY created_at DESC LIMIT 30." },
+      { "id": "merge", "label": "Sort + Return", "x": 620, "y": 110, "description": "Results merged and sorted at request time. Works at small scale; the IN-list query gets brutal as follow counts and post volume grow." }
+    ],
+    "edges": [
+      { "from": "reader", "to": "graph" },
+      { "from": "reader", "to": "posts" },
+      { "from": "graph", "to": "merge" },
+      { "from": "posts", "to": "merge" }
+    ]
+  },
+  "scaled": {
+    "nodes": [
+      { "id": "publish", "label": "New Post", "x": 90, "y": 110, "description": "A post is committed. Its ID now needs to reach every follower's feed." },
+      { "id": "fanout", "label": "Fan-out Worker", "x": 320, "y": 110, "description": "Reads the author's follower list and pushes the post ID into each follower's feed list — one write per follower." },
+      { "id": "followers", "label": "Follower List", "x": 320, "y": 220, "description": "The author's followers, read once per post to know where to push." },
+      { "id": "feedcache", "label": "Per-User Feed Cache", "x": 570, "y": 110, "description": "Redis list of recent post IDs per user, newest-first, capped at a few hundred. Precomputed, so it's always ready." },
+      { "id": "read", "label": "Feed Read", "x": 820, "y": 110, "description": "A single range query on one user's list — no cross-table join, no IN-list. Then hydrate the IDs into posts." }
+    ],
+    "edges": [
+      { "from": "publish", "to": "fanout" },
+      { "from": "followers", "to": "fanout" },
+      { "from": "fanout", "to": "feedcache" },
+      { "from": "feedcache", "to": "read" }
+    ]
+  },
+  "advanced": {
+    "nodes": [
+      { "id": "publish", "label": "New Post", "x": 90, "y": 110, "description": "On publish, the author's follower count decides the path." },
+      { "id": "classify", "label": "Push or Pull?", "x": 300, "y": 110, "description": "Below the follower-count threshold: push. Above it (celebrities): do nothing on write — the post is pulled at read time." },
+      { "id": "push", "label": "Fan-out on Write", "x": 520, "y": 55, "description": "Normal accounts: post ID pushed into every follower's feed cache, as in the scaled tier." },
+      { "id": "pull", "label": "High-Follower Post List", "x": 520, "y": 165, "description": "Celebrity accounts: recent posts kept in the account's own list, never fanned out." },
+      { "id": "merge", "label": "Merge on Read", "x": 760, "y": 110, "description": "Feed read = the user's pushed feed cache, merged with recent posts from the few high-follower accounts they follow, re-sorted newest-first." },
+      { "id": "rank", "label": "Ranking (optional)", "x": 980, "y": 110, "description": "A scoring pass can reorder the merged candidate set by predicted relevance instead of pure recency — a separate system layered on top." }
+    ],
+    "edges": [
+      { "from": "publish", "to": "classify" },
+      { "from": "classify", "to": "push" },
+      { "from": "classify", "to": "pull" },
+      { "from": "push", "to": "merge" },
+      { "from": "pull", "to": "merge" },
+      { "from": "merge", "to": "rank" }
+    ]
+  }
+}

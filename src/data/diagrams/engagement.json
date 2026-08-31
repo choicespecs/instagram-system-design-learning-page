@@ -1,0 +1,42 @@
+{
+  "basic": {
+    "nodes": [
+      { "id": "like", "label": "Like Action", "x": 110, "y": 110, "description": "User taps like on a post." },
+      { "id": "row", "label": "likes(post, user)", "x": 370, "y": 110, "description": "One row per like. The primary key (post_id, user_id) makes a double-tap idempotent." },
+      { "id": "count", "label": "COUNT(*) on read", "x": 640, "y": 110, "description": "Every render of the post counts its like rows. On a viral post that's a huge count, run millions of times." }
+    ],
+    "edges": [
+      { "from": "like", "to": "row" },
+      { "from": "row", "to": "count" }
+    ]
+  },
+  "scaled": {
+    "nodes": [
+      { "id": "like", "label": "Like Action", "x": 90, "y": 110, "description": "Writes the like row synchronously, then hands off the count update." },
+      { "id": "row", "label": "Like Row (idempotent)", "x": 320, "y": 55, "description": "Source of truth for 'who liked this' and for idempotency. Inserting an existing row is a no-op — no double count." },
+      { "id": "queue", "label": "Async Increment", "x": 320, "y": 165, "description": "The counter update is derived from the row's creation, not the request, so retries don't over-count." },
+      { "id": "counter", "label": "Counter Row", "x": 570, "y": 110, "description": "A single maintained integer per post. Read is O(1). Works until a post is hot enough that one row becomes a write hotspot." }
+    ],
+    "edges": [
+      { "from": "like", "to": "row" },
+      { "from": "like", "to": "queue" },
+      { "from": "queue", "to": "counter" }
+    ]
+  },
+  "advanced": {
+    "nodes": [
+      { "id": "likes", "label": "Like Storm", "x": 90, "y": 110, "description": "A viral post takes millions of likes an hour — far more than one row's write throughput." },
+      { "id": "buffer", "label": "In-Memory Aggregator", "x": 300, "y": 55, "description": "Per-node counts batched in memory and flushed periodically, so N likes become one increment, not N." },
+      { "id": "shards", "label": "N Shard Counters", "x": 300, "y": 165, "description": "The post's count is split across many keys; each like hits a random shard, removing contention on any single row." },
+      { "id": "sum", "label": "Sum on Read", "x": 540, "y": 110, "description": "Displayed count = sum of shard counters, served from cache. Approximate and slightly delayed — fine for a like count." },
+      { "id": "comments", "label": "Comments (paginated)", "x": 780, "y": 110, "description": "Comments are stored as rows keyed by post ID and read newest-first with cursor pagination; only the count is a hot counter." }
+    ],
+    "edges": [
+      { "from": "likes", "to": "buffer" },
+      { "from": "likes", "to": "shards" },
+      { "from": "buffer", "to": "sum" },
+      { "from": "shards", "to": "sum" },
+      { "from": "sum", "to": "comments" }
+    ]
+  }
+}

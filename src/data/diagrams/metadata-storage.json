@@ -1,0 +1,42 @@
+{
+  "basic": {
+    "nodes": [
+      { "id": "app", "label": "App Server", "x": 110, "y": 110, "description": "Every read and write for posts, users, and follows goes to one database." },
+      { "id": "db", "label": "Single Relational DB", "x": 380, "y": 110, "description": "One primary handles all traffic. Simple and correct until write throughput or dataset size outgrows one machine." }
+    ],
+    "edges": [
+      { "from": "app", "to": "db" }
+    ]
+  },
+  "scaled": {
+    "nodes": [
+      { "id": "app", "label": "App Server", "x": 90, "y": 110, "description": "Writes go to the primary; reads are served from a cache, then replicas." },
+      { "id": "cache", "label": "Post Cache", "x": 320, "y": 55, "description": "Keyed by post ID. The same recent posts are in millions of feeds, so hit rate is very high and most reads never reach a database." },
+      { "id": "primary", "label": "Primary DB", "x": 320, "y": 165, "description": "Takes all writes and assigns each post a time-sortable ID." },
+      { "id": "replicas", "label": "Read Replicas", "x": 570, "y": 165, "description": "Serve cache-miss reads. Replication lag is fine here — a post a second stale in a feed is invisible." }
+    ],
+    "edges": [
+      { "from": "app", "to": "cache" },
+      { "from": "app", "to": "primary" },
+      { "from": "primary", "to": "replicas" },
+      { "from": "cache", "to": "replicas" }
+    ]
+  },
+  "advanced": {
+    "nodes": [
+      { "id": "app", "label": "App Server", "x": 90, "y": 110, "description": "Computes the shard for a post from its author's user ID before every read or write." },
+      { "id": "idgen", "label": "Snowflake ID", "x": 300, "y": 55, "description": "64-bit IDs: timestamp + shard/worker + sequence. Globally unique, roughly time-ordered, and no central allocator." },
+      { "id": "router", "label": "Shard Router", "x": 300, "y": 165, "description": "user_id → shard. Post lookups by ID carry the shard in the ID's bits; feed hydration batches IDs per shard." },
+      { "id": "shard1", "label": "Shard 1 (+ replicas)", "x": 550, "y": 55, "description": "Holds posts and profile data for its slice of users. A shard failure affects 1/N of accounts, not the whole product." },
+      { "id": "shard2", "label": "Shard 2 (+ replicas)", "x": 550, "y": 165, "description": "Independent of shard 1. Adding capacity means adding shards and migrating user ranges." },
+      { "id": "shardn", "label": "Shard N (+ replicas)", "x": 790, "y": 110, "description": "Cross-cutting queries (e.g. by hashtag) don't fit this key and need a separate index — a known trade-off of sharding by author." }
+    ],
+    "edges": [
+      { "from": "app", "to": "idgen" },
+      { "from": "app", "to": "router" },
+      { "from": "router", "to": "shard1" },
+      { "from": "router", "to": "shard2" },
+      { "from": "router", "to": "shardn" }
+    ]
+  }
+}

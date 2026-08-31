@@ -1,0 +1,369 @@
+---
+import AppShell from "../layouts/AppShell.astro";
+import { withBase } from "../lib/url";
+
+const groups = [
+  {
+    category: "Scoping the Problem",
+    items: [
+      {
+        q: "How do you scope this in the first five minutes?",
+        a: `Name the write path and the read path before drawing a single
+        box — media uploads to object storage and an async pipeline makes it
+        servable at every resolution before a post row makes it visible; and
+        separately, each follower's home feed is built from the posts of
+        everyone they follow — and say out loud why each earns its place:
+        one keeps media durable and never shown half-processed, one makes
+        the app feel instant despite a hundreds-to-one read/write ratio.
+        Then rattle off what you're deferring — media delivery/CDN, metadata
+        sharding, the follow graph, likes and comments — in one breath, and
+        name 2–3 things explicitly out of scope, like Stories, DMs, or
+        Explore ranking. Doing this unprompted is what separates "I'm
+        scoping deliberately" from "I don't know where to start."`,
+      },
+      {
+        q: "How do you estimate scale — uploads, reads, and storage?",
+        a: `Talk through the arithmetic out loud instead of stating a
+        memorized number. "Say 500M daily active users and 100M uploads a
+        day — that's only 1–2K uploads/sec average, maybe 10K/sec at peak,
+        which is not a hard write rate. But every one of those 500M users
+        scrolls a feed many times a day, and each screen is several media
+        fetches, so media reads are millions per second globally — a
+        read/write ratio in the hundreds-to-one range. Storage: 100M
+        uploads/day, times ~5 derivatives each, times a few hundred KB to a
+        few MB, is on the order of tens of petabytes a year, growing
+        forever." The specific numbers matter less than showing that the
+        read path, the write path, and storage growth are three separate
+        constraints — and that the read/write imbalance is what forces
+        precomputed feeds and a CDN.`,
+      },
+    ],
+  },
+  {
+    category: "Design Deep-Dives",
+    items: [
+      {
+        q: "Fan-out on write or fan-out on read — how do you decide?",
+        a: `Don't pick one — explain that the right answer is a hybrid, and
+        why. Fan-out on write (push a new post ID into every follower's
+        precomputed feed list the moment it's published) makes reads trivial
+        — the feed is already assembled — at the cost of write amplification
+        proportional to follower count. That's perfect for the median user
+        with a few hundred followers and catastrophic for an account with
+        50 million: one post becomes 50 million cache writes. Fan-out on
+        read (query recent posts from everyone a user follows at feed-load
+        time and merge them) has the opposite profile — cheap writes,
+        expensive reads. So Instagram pushes for normal accounts and pulls
+        for a small set of very-high-follower accounts, merging the two at
+        read time. Landing on "hybrid, with a follower-count threshold that
+        decides push vs. pull per account" is the strong answer.`,
+        link: { href: "/subsystems/feed-generation", label: "Feed Generation — Fan-out on Write vs. Read" },
+      },
+      {
+        q: "Why upload media directly to object storage instead of through the app server?",
+        a: `Because routing large media bytes through the application tier
+        makes that tier a bandwidth bottleneck for no benefit. The client
+        asks an upload service for a short-lived pre-signed URL and PUTs the
+        bytes straight to object storage; the app server only ever handles
+        the small control-plane request, never the payload. This keeps the
+        stateless app tier cheap to scale, removes a whole class of
+        timeout-on-large-upload failures, and means a slow upload ties up a
+        storage connection, not an app worker. The processing pipeline then
+        picks the object up from storage asynchronously.`,
+        link: { href: "/subsystems/media-upload", label: "Media Upload & Processing" },
+      },
+      {
+        q: "How does the feed stay fast when hydrating post IDs into full posts?",
+        a: `Separate the two halves of a feed read: getting the ordered list
+        of post IDs (from the precomputed feed cache) and turning those IDs
+        into renderable posts (author, caption, media URLs, counts). The
+        second half is a batched multi-get against a post-metadata cache
+        keyed by post ID, with the metadata DB only touched on a cache miss.
+        Because the same few thousand recent posts are in nearly everyone's
+        feed, that cache has an extremely high hit rate — the popular posts
+        everyone sees are exactly the ones always warm. The feed list is
+        per-user; the post bodies are shared.`,
+        link: { href: "/subsystems/metadata-storage", label: "Metadata Storage & Sharding" },
+      },
+      {
+        q: "Why store every follow edge twice?",
+        a: `Because "who do I follow" and "who follows me" are both hot
+        queries with opposite access patterns, and one row orientation can
+        only make one of them fast. The follow graph is stored as two
+        adjacency lists: a following list keyed by follower ID, and a
+        followers list keyed by followee ID, both updated in one logical
+        write when a follow happens. The feed fan-out path reads the
+        followers list (where do I push this post?); the profile and
+        "following" screens read the following list. Denormalizing the edge
+        into both directions trades a little write cost and eventual
+        consistency for making both directions an O(1) lookup instead of a
+        scan.`,
+        link: { href: "/subsystems/social-graph", label: "Social Graph & Follows" },
+      },
+      {
+        q: "Why can't like counts just be SELECT COUNT(*)?",
+        a: `Because on a viral post that's a count over millions of rows on
+        every single view, and the post is being viewed millions of times.
+        The fix is a maintained counter, not a computed one: a like inserts
+        a row (for idempotency and "who liked this") and asynchronously
+        increments a counter. For hot posts even a single counter row
+        becomes a write-contention hotspot, so it's split into N shard
+        counters that are incremented independently and summed on read — the
+        displayed count is approximate and slightly delayed, which for a
+        like count is completely fine.`,
+        link: { href: "/subsystems/engagement", label: "Likes, Comments & Counters" },
+      },
+    ],
+  },
+  {
+    category: "Failure & Consistency",
+    items: [
+      {
+        q: "The processing pipeline crashes halfway through generating derivatives — what does the user see?",
+        a: `Nothing, and that's by design: the post metadata row is only
+        committed after every required derivative exists in object storage.
+        Until then the upload is just bytes plus a pending job — it has no
+        post ID, it's in nobody's feed, it's on nobody's profile. A crashed
+        job is retried from the queue; the uploaded original is already
+        durable, so reprocessing is always possible. The ordering — bytes
+        durable, then derivatives, then the visible row, then fan-out — is
+        what guarantees a half-processed post can never appear.`,
+        link: { href: "/subsystems/media-upload", label: "Media Upload & Processing" },
+      },
+      {
+        q: "A user with 40M followers posts — doesn't that fan-out spike hurt everyone?",
+        a: `Only if you push it, which is exactly why you don't. Accounts
+        past a follower-count threshold are marked pull: their posts are
+        never fanned out to follower feeds. Instead, when any user loads
+        their feed, the feed service merges in recent posts from the handful
+        of high-follower accounts that user follows, read live from those
+        accounts' own post lists. The expensive-to-push posts become
+        cheap-to-pull-once-per-reader, and the write spike never happens.
+        Naming this threshold and the merge-on-read step unprompted is the
+        signal you've thought about the celebrity case.`,
+        link: { href: "/subsystems/feed-generation", label: "Feed Generation — Fan-out on Write vs. Read" },
+      },
+      {
+        q: "A CDN edge doesn't have the image — what happens, and how do you stop that from hammering origin?",
+        a: `A miss at the edge goes to a regional shield cache, and only a
+        miss there goes to the object-storage origin — so the first viewer
+        anywhere in a region pays the origin fetch and every subsequent
+        viewer in that region is served from the shield. Request coalescing
+        at each tier means a thousand simultaneous misses for the same
+        object become one origin fetch, not a thousand. Because media
+        objects are immutable — a new edit is a new object with a new key —
+        edge entries can be cached effectively forever with no invalidation
+        problem.`,
+        link: { href: "/subsystems/media-delivery", label: "Media Delivery & CDN" },
+      },
+      {
+        q: "Two people like a post at the same instant — can a like be lost or double-counted?",
+        a: `No. The like is written as a row keyed by (post_id, user_id), so
+        a user liking twice is an idempotent upsert, not a second like — the
+        row either exists or it doesn't. The counter increment is derived
+        from that row's creation, not from the request, so a retried request
+        that finds the row already there doesn't increment again. The
+        displayed count is the sum of sharded counters and may lag the true
+        row count by seconds, but it's not wrong in a way anyone can see,
+        and it never double-counts a single user.`,
+        link: { href: "/subsystems/engagement", label: "Likes, Comments & Counters" },
+      },
+      {
+        q: "A metadata shard goes down — how much of Instagram is affected?",
+        a: `If posts are sharded by author user ID, a downed shard makes
+        posts by the users on that shard unreadable and unwritable, while
+        every other user is unaffected — the blast radius is 1/N of accounts,
+        not the whole site. Feeds for unaffected users still render, minus
+        any entries authored by users on the dead shard, which the hydration
+        step simply skips. Replicas within the shard cover most failures;
+        losing a whole shard is a capacity-and-recovery event scoped to its
+        slice of users, which is the entire point of sharding by user ID.`,
+        link: { href: "/subsystems/metadata-storage", label: "Metadata Storage & Sharding" },
+      },
+    ],
+  },
+  {
+    category: "Operating the System",
+    items: [
+      {
+        q: "What would you monitor, and what would page someone?",
+        a: `Split it by subsystem: upload health (pre-signed URL error rate,
+        processing queue depth and job age — a growing backlog means posts
+        are taking longer to go live), feed health (feed-read p99 latency,
+        feed-cache hit rate, fan-out lag from publish to appearing in
+        follower feeds), delivery health (CDN hit ratio and origin egress —
+        a dropping hit ratio is a leading indicator of an origin overload),
+        and engagement health (counter flush lag on hot posts). Rising
+        processing-queue age or a falling CDN hit ratio both degrade the
+        product before users file a complaint — naming those specifically,
+        not a generic "I'd monitor uptime," is what shows operational
+        thinking.`,
+      },
+      {
+        q: "How do you keep one viral post from starving everything else?",
+        a: `Containment is designed in at three layers. The feed layer marks
+        the author pull, not push, so publishing doesn't spike. The delivery
+        layer serves the post's media from CDN edges, so a hundred million
+        views are a hundred million edge hits and a near-zero origin load.
+        The engagement layer splits the post's like and comment counters
+        into shard counters so the write storm spreads across many keys
+        instead of contending on one row. Each layer's hot-path resource —
+        feed-cache writes, origin bandwidth, counter row locks — is the one
+        that a viral post would otherwise exhaust, and each is addressed
+        specifically.`,
+        link: { href: "/subsystems/engagement", label: "Likes, Comments & Counters" },
+      },
+      {
+        q: "If you had another week, what would you build next?",
+        a: `Don't answer with a random feature — answer with the design's
+        current weakest assumption. A strong version names something already
+        flagged in this guide: feed ranking (this design serves reverse-
+        chronological; a relevance-ranked feed is a whole scoring and
+        candidate-generation system), read-time cost of the pull path as the
+        set of high-follower accounts one user follows grows large, or
+        cross-shard queries for features like "all posts with this hashtag"
+        that don't align with sharding by author. It shows you know your own
+        design's edges rather than treating it as finished.`,
+      },
+    ],
+  },
+];
+---
+
+<AppShell title="Interview Prep" description="Common Instagram system design interview questions and how to answer them out loud.">
+  <header class="intro">
+    <p class="eyebrow">Interview Prep</p>
+    <h1>Questions That Actually Come Up</h1>
+    <p>
+      Not a quiz — a rehearsal script. Each answer is written the way you'd
+      actually say it out loud in a room, not as a textbook definition.
+      Click a question to expand it.
+    </p>
+  </header>
+
+  {
+    groups.map((group) => (
+      <section class="group">
+        <h2>{group.category}</h2>
+        <div class="items">
+          {group.items.map((item) => (
+            <details class="item">
+              <summary>{item.q}</summary>
+              <div class="answer">
+                <p>{item.a}</p>
+                {item.link && (
+                  <a href={withBase(item.link.href)} class="jump">
+                    {item.link.label} →
+                  </a>
+                )}
+              </div>
+            </details>
+          ))}
+        </div>
+      </section>
+    ))
+  }
+</AppShell>
+
+<style>
+  .intro {
+    margin-bottom: var(--space-7);
+    max-width: 680px;
+  }
+
+  .eyebrow {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--color-accent-mint);
+    text-shadow: 0 0 8px var(--glow-mint);
+    margin-bottom: var(--space-2);
+  }
+
+  .intro h1 {
+    font-size: var(--text-2xl);
+    margin-bottom: var(--space-3);
+  }
+
+  .intro p:not(.eyebrow) {
+    color: var(--color-text-muted);
+  }
+
+  .group {
+    margin-bottom: var(--space-7);
+  }
+
+  .group h2 {
+    font-size: var(--text-sm);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--color-text-muted);
+    margin-bottom: var(--space-4);
+  }
+
+  .items {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  .item {
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+  }
+
+  .item[open] {
+    border-color: var(--color-accent-mint);
+    box-shadow: 0 0 12px var(--glow-mint);
+  }
+
+  .item summary {
+    cursor: pointer;
+    list-style: none;
+    padding: var(--space-4);
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  .item summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .item summary::before {
+    content: "▸";
+    color: var(--color-accent-mint);
+    flex-shrink: 0;
+    transition: transform 150ms ease;
+  }
+
+  .item[open] summary::before {
+    transform: rotate(90deg);
+  }
+
+  .answer {
+    padding: 0 var(--space-4) var(--space-4) calc(var(--space-4) + var(--space-4) + 4px);
+  }
+
+  .answer p {
+    color: var(--color-text-muted);
+    font-size: var(--text-sm);
+    margin-bottom: var(--space-3);
+  }
+
+  .jump {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--color-accent-mint);
+    white-space: nowrap;
+  }
+
+  .jump:hover {
+    text-decoration: underline;
+  }
+</style>

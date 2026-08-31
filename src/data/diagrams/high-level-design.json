@@ -1,0 +1,23 @@
+{
+  "nodes": [
+    { "id": "client", "label": "Client", "x": 90, "y": 130, "description": "Uploads media bytes directly to object storage via a pre-signed URL, reads its feed from the feed service, and pulls every image or video from the nearest CDN edge." },
+    { "id": "upload", "label": "Upload Service", "x": 340, "y": 70, "description": "Issues short-lived pre-signed upload URLs and enqueues a processing job once the client reports the upload complete. Never touches the media bytes itself." },
+    { "id": "pipeline", "label": "Processing Pipeline", "x": 575, "y": 70, "description": "Async workers that transcode video and generate the image derivative ladder — multiple resolutions and formats — writing each one back to object storage." },
+    { "id": "objstore", "label": "Object Storage", "x": 815, "y": 70, "description": "Durable, effectively infinite blob store holding the original upload and every derivative. Immutable objects: an edit is a new key, never an overwrite." },
+    { "id": "cdn", "label": "CDN", "x": 340, "y": 190, "description": "Global edge cache that serves virtually all media reads. A miss falls back to a regional shield, and only a shield miss reaches object storage." },
+    { "id": "metadb", "label": "Metadata DB", "x": 575, "y": 190, "description": "Sharded store of post rows — author, caption, media pointers, timestamp — written only after every derivative exists. Sharded by author user ID." },
+    { "id": "feedsvc", "label": "Feed Service", "x": 815, "y": 190, "description": "On publish, fans a post ID out to followers' feed caches (push); on read, returns a page of IDs and merges in recent posts from high-follower accounts (pull)." },
+    { "id": "feedcache", "label": "Feed Cache (Redis)", "x": 1055, "y": 190, "description": "Per-user list of recent post IDs, newest-first, capped at a few hundred entries. Precomputed on write so a feed read is a single range query." }
+  ],
+  "edges": [
+    { "from": "client", "to": "upload" },
+    { "from": "upload", "to": "objstore" },
+    { "from": "upload", "to": "pipeline" },
+    { "from": "pipeline", "to": "objstore" },
+    { "from": "pipeline", "to": "metadb" },
+    { "from": "metadb", "to": "feedsvc" },
+    { "from": "feedsvc", "to": "feedcache" },
+    { "from": "client", "to": "cdn" },
+    { "from": "cdn", "to": "objstore" }
+  ]
+}

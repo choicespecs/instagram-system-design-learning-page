@@ -1,0 +1,466 @@
+---
+import AppShell from "../layouts/AppShell.astro";
+import { getCollection } from "astro:content";
+import { CATEGORY_META, type Category } from "../lib/categories";
+import { withBase } from "../lib/url";
+
+const subsystems = await getCollection("subsystems");
+
+const grouped = (Object.keys(CATEGORY_META) as Category[]).map((category) => ({
+  category,
+  meta: CATEGORY_META[category],
+  items: subsystems
+    .filter((s) => s.data.category === category)
+    .sort((a, b) => a.data.order - b.data.order),
+}));
+
+const core = [
+  {
+    method: "POST",
+    path: "/media",
+    subsystem: "media-upload",
+    subsystemLabel: "Media Upload & Processing",
+    why: "The write path. A post isn't a row with a photo in it — it's an upload of bytes to object storage, an async pipeline that makes those bytes servable at every size, and only then a metadata row that makes the post visible. Getting that ordering right is what keeps a half-processed post from ever appearing in a feed.",
+  },
+  {
+    method: "GET",
+    path: "/feed",
+    subsystem: "feed-generation",
+    subsystemLabel: "Feed Generation — Fan-out on Write vs. Read",
+    why: "The read path, and the decision the whole system is shaped around: do you build each user's feed when they open the app, or the moment someone they follow posts? Fan-out-on-write, fan-out-on-read, and why Instagram needs both.",
+  },
+];
+
+const later = [
+  { label: "Media delivery & CDN", path: "GET /cdn/{media_id}", subsystem: "media-delivery", subsystemLabel: "Media Delivery & CDN" },
+  { label: "Metadata storage", path: "GET /posts/{post_id}", subsystem: "metadata-storage", subsystemLabel: "Metadata Storage & Sharding" },
+  { label: "Social graph & follows", path: "POST /users/{user_id}/follow", subsystem: "social-graph", subsystemLabel: "Social Graph & Follows" },
+  { label: "Likes & comments", path: "POST /posts/{post_id}/likes", subsystem: "engagement", subsystemLabel: "Likes, Comments & Counters" },
+];
+
+const outOfScope = [
+  "Stories and their 24-hour ephemeral lifecycle — a separate storage-with-TTL and viewer-tracking system, not the permanent-post pipeline this guide covers.",
+  "Explore, Reels recommendation, and hashtag ranking — an ML candidate-generation and ranking system layered on top of the storage and delivery this guide is scoped to.",
+  "Direct messaging — a real-time chat system with its own delivery, ordering, and storage model, unrelated to the public-post feed.",
+  "Search for users, places, and tags — a separate inverted-index service, not part of serving one user's home feed.",
+  "Ad insertion and the auction that selects ads — a distinct system that consumes the feed pipeline's output rather than being part of it.",
+];
+
+const priorities = [
+  {
+    label: "Reads dominate by orders of magnitude",
+    detail: "Every user scrolls far more than they post, and every scroll is many media fetches. Design choices favor making the feed-and-media read path cheap and fast, even when that means doing more work on the comparatively rare write — this is why fan-out-on-write and aggressive CDN caching are the defaults, not optimizations.",
+  },
+  {
+    label: "A slightly stale feed beats a slow or missing one",
+    detail: "A feed entry lagging a few seconds behind the underlying post is invisible to the user; a spinning loader ends the session. This is why the feed is served from a precomputed cache and treated as eventually consistent, not assembled with a live cross-shard query on every open.",
+  },
+  {
+    label: "Uploaded media is never lost or shown half-processed",
+    detail: "Bytes are durable the instant the client's upload call succeeds, and a post becomes visible only after every derivative it needs exists. This is why upload, processing, and the metadata commit are three ordered stages, not one request.",
+  },
+  {
+    label: "One viral post can't degrade everyone else",
+    detail: "A celebrity account, or a post taking millions of likes an hour, is the expected case — not the edge case. Its blast radius has to be contained by design: hybrid fan-out for high-follower accounts, sharded counters for hot posts.",
+  },
+];
+---
+
+<AppShell title="Home">
+  <header class="intro">
+    <h1>Instagram System Design</h1>
+    <p>
+      An interview-scoped walkthrough of how a photo-and-video sharing
+      service works — each subsystem built up from the naive first-pass
+      answer to the scaled, production-shaped version, the way you'd
+      actually talk through it in a room.
+    </p>
+  </header>
+
+  <section class="scope">
+    <p class="eyebrow">Minute one — before any subsystem</p>
+    <h2>Scoping "Design Instagram"</h2>
+    <p class="lede">
+      "Instagram" spans upload, an image and video processing pipeline,
+      global media delivery, feed construction, the follow graph, likes and
+      comments, Stories, DMs, Explore, and search — far too much for one
+      session. An interview goes better with two: "I'll start here — a user
+      uploads media and it lands durably in object storage, an async
+      pipeline makes it servable at every resolution, then a post row makes
+      it visible; and separately, how each follower's home feed gets built
+      from the posts of everyone they follow. That's the write path and the
+      read path. I'll name what's missing and expand into it once these
+      hold up."
+    </p>
+
+    <h3 class="section-label">The core — say this first</h3>
+    <ol class="endpoints">
+      {
+        core.map((ep) => (
+          <li>
+            <div class="endpoint-head">
+              <span class={`method ${ep.method === "GET" ? "get" : "index"}`}>{ep.method}</span>
+              <code class="path">{ep.path}</code>
+            </div>
+            <p class="why">
+              {ep.why}{" "}
+              <a href={withBase(`/subsystems/${ep.subsystem}`)} class="jump">
+                {ep.subsystemLabel} →
+              </a>
+            </p>
+          </li>
+        ))
+      }
+    </ol>
+
+    <h3 class="section-label">Expand on later</h3>
+    <p class="later-intro">
+      Named up front so the interviewer knows you know they exist — detailed
+      only once the core holds up, or if they ask. Each one is a real
+      subsystem in this guide.
+    </p>
+    <ul class="later-list">
+      {
+        later.map((item) => (
+          <li>
+            <span class="later-label">{item.label}</span>
+            <code class="later-path">{item.path}</code>
+            <a href={withBase(`/subsystems/${item.subsystem}`)} class="jump">
+              {item.subsystemLabel} →
+            </a>
+          </li>
+        ))
+      }
+    </ul>
+
+    <div class="scope-secondary">
+      <div class="scope-box">
+        <h3 class="section-label">Explicitly out of scope</h3>
+        <ul>
+          {outOfScope.map((item) => <li>{item}</li>)}
+        </ul>
+      </div>
+      <div class="scope-box">
+        <h3 class="section-label">Non-functional priorities</h3>
+        <ul class="priorities">
+          {
+            priorities.map((p) => (
+              <li>
+                <strong>{p.label}.</strong> {p.detail}
+              </li>
+            ))
+          }
+        </ul>
+      </div>
+    </div>
+
+    <p class="vocalize">
+      <strong>How to open with this out loud:</strong> name the write path
+      and the read path before drawing a single box, say why each one earns
+      its place — one keeps media durable and servable, one makes the app
+      feel instant — then rattle off the "expand on later" list in one
+      breath. That's what signals you're scoping the problem deliberately,
+      not stalling because you don't know where to start.
+    </p>
+  </section>
+
+  {
+    grouped.map(({ category, meta, items }) => (
+      <section class="category">
+        <h2 style={`color: ${meta.color}`}>{meta.label}</h2>
+        {items.length > 0 ? (
+          <div class="grid">
+            {items.map((item) => (
+              <a href={withBase(`/subsystems/${item.id}`)} class="card" style={`--accent: ${meta.color}; --accent-glow: ${meta.glow};`}>
+                <span class="card-bar" />
+                <h3>{item.data.title}</h3>
+                <p>{item.data.teaser}</p>
+              </a>
+            ))}
+          </div>
+        ) : (
+          <p class="empty">// not yet documented</p>
+        )}
+      </section>
+    ))
+  }
+</AppShell>
+
+<style>
+  .intro {
+    margin-bottom: var(--space-7);
+    max-width: 640px;
+  }
+
+  .intro h1 {
+    font-size: var(--text-2xl);
+    margin-bottom: var(--space-3);
+  }
+
+  .intro p {
+    color: var(--color-text-muted);
+    font-size: var(--text-base);
+  }
+
+  .scope {
+    margin-bottom: var(--space-8);
+    padding: var(--space-6);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-card);
+  }
+
+  .eyebrow {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--color-accent-mint);
+    text-shadow: 0 0 8px var(--glow-mint);
+    margin-bottom: var(--space-2);
+  }
+
+  .scope h2 {
+    font-size: var(--text-xl);
+    margin-bottom: var(--space-3);
+  }
+
+  .lede {
+    color: var(--color-text-muted);
+    max-width: 720px;
+    margin-bottom: var(--space-6);
+  }
+
+  .section-label {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: var(--space-3);
+  }
+
+  .endpoints {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    margin-bottom: var(--space-6);
+  }
+
+  .endpoints li {
+    padding: var(--space-3) var(--space-4);
+    background: var(--color-surface-secondary);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+  }
+
+  .endpoint-head {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    margin-bottom: var(--space-2);
+  }
+
+  .method {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-sm);
+    border: 1px solid currentColor;
+  }
+
+  .method.get {
+    color: var(--color-accent-mint);
+    background: color-mix(in srgb, var(--color-accent-mint) 12%, transparent);
+  }
+
+  .method.index {
+    color: var(--color-accent-pink);
+    background: color-mix(in srgb, var(--color-accent-pink) 12%, transparent);
+  }
+
+  .path {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    color: var(--color-text);
+  }
+
+  .why {
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+  }
+
+  .jump {
+    color: var(--color-accent-mint);
+    white-space: nowrap;
+  }
+
+  .jump:hover {
+    text-decoration: underline;
+  }
+
+  .later-intro {
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+    max-width: 640px;
+    margin-bottom: var(--space-3);
+  }
+
+  .later-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    margin-bottom: var(--space-6);
+    border-top: 1px solid var(--color-border);
+  }
+
+  .later-list li {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-3);
+    padding: var(--space-2) var(--space-1);
+    border-bottom: 1px solid var(--color-border);
+    font-size: var(--text-sm);
+  }
+
+  .later-label {
+    color: var(--color-text);
+    font-weight: 500;
+    flex: 0 0 auto;
+    min-width: 130px;
+  }
+
+  .later-path {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--color-text-muted);
+    flex: 1;
+  }
+
+  .scope-secondary {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--space-5);
+    margin-bottom: var(--space-6);
+  }
+
+  .scope-box ul {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .scope-box li {
+    position: relative;
+    padding-left: var(--space-4);
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+  }
+
+  .scope-box li::before {
+    content: "›";
+    position: absolute;
+    left: 0;
+    color: var(--color-accent-pink);
+  }
+
+  .priorities li::before {
+    color: var(--color-accent-amber);
+  }
+
+  .scope-box li strong {
+    color: var(--color-text);
+  }
+
+  .vocalize {
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+    border-top: 1px solid var(--color-border);
+    padding-top: var(--space-5);
+  }
+
+  .vocalize strong {
+    color: var(--color-text);
+  }
+
+  @media (max-width: 700px) {
+    .scope {
+      padding: var(--space-4);
+    }
+
+    .scope-secondary {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .category {
+    margin-bottom: var(--space-7);
+  }
+
+  .category h2 {
+    font-size: var(--text-sm);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    margin-bottom: var(--space-4);
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: var(--space-4);
+  }
+
+  .card {
+    position: relative;
+    display: block;
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    padding: var(--space-5);
+    box-shadow: var(--shadow-card);
+    transition: transform var(--transition-fast), box-shadow var(--transition-fast), border-color var(--transition-fast);
+    overflow: hidden;
+  }
+
+  .card-bar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3px;
+    background: var(--accent);
+  }
+
+  .card:hover {
+    transform: translateY(-2px);
+    border-color: var(--accent);
+    box-shadow: 0 0 16px var(--accent-glow), var(--shadow-card);
+  }
+
+  .card h3 {
+    font-size: var(--text-base);
+    margin-bottom: var(--space-2);
+  }
+
+  .card p {
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+  }
+
+  .empty {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+    border: 1px dashed var(--color-border);
+    border-radius: var(--radius-md);
+    padding: var(--space-4);
+  }
+</style>

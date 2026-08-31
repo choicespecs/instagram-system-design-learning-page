@@ -1,0 +1,42 @@
+{
+  "basic": {
+    "nodes": [
+      { "id": "follow", "label": "Follow Action", "x": 110, "y": 110, "description": "User A follows user B — one row to insert." },
+      { "id": "table", "label": "follows(a, b)", "x": 370, "y": 110, "description": "Single table, one row per edge. 'Who does A follow' indexes on a; 'who follows B' indexes on b." },
+      { "id": "scan", "label": "Count = SELECT COUNT(*)", "x": 650, "y": 110, "description": "Follower count computed by counting rows. Fine for thousands of followers, a problem at tens of millions and read constantly." }
+    ],
+    "edges": [
+      { "from": "follow", "to": "table" },
+      { "from": "table", "to": "scan" }
+    ]
+  },
+  "scaled": {
+    "nodes": [
+      { "id": "follow", "label": "Follow Action", "x": 90, "y": 110, "description": "One logical write that updates two adjacency lists plus two counts." },
+      { "id": "following", "label": "following[A] list", "x": 330, "y": 55, "description": "Keyed by follower ID. Powers the profile 'following' screen and is read by feed fan-out on the read path." },
+      { "id": "followers", "label": "followers[B] list", "x": 330, "y": 165, "description": "Keyed by followee ID. Read by feed fan-out on write to know which feeds to push a new post into." },
+      { "id": "counts", "label": "Denormalized Counts", "x": 590, "y": 110, "description": "follower_count / following_count kept as maintained numbers, incremented on follow and decremented on unfollow — never counted." }
+    ],
+    "edges": [
+      { "from": "follow", "to": "following" },
+      { "from": "follow", "to": "followers" },
+      { "from": "following", "to": "counts" },
+      { "from": "followers", "to": "counts" }
+    ]
+  },
+  "advanced": {
+    "nodes": [
+      { "id": "follow", "label": "Follow Action", "x": 90, "y": 110, "description": "Goes through a graph service that owns both directions and the counts as one consistency boundary." },
+      { "id": "svc", "label": "Graph Service", "x": 300, "y": 110, "description": "Writes both adjacency lists, updates counts, and emits a follow event. Reads served from cache." },
+      { "id": "store", "label": "Wide-Column Store", "x": 520, "y": 55, "description": "Partitioned by the list's key so one user's followers can span many partitions — no single row holds 50M entries." },
+      { "id": "cache", "label": "Edge + Count Cache", "x": 520, "y": 165, "description": "Hot 'is A following B?' checks and follower counts served from memory; the store is the fallback." },
+      { "id": "counters", "label": "Sharded Counters", "x": 760, "y": 110, "description": "For accounts gaining thousands of followers a minute, the count is split into shard counters summed on read — approximate, never contended." }
+    ],
+    "edges": [
+      { "from": "follow", "to": "svc" },
+      { "from": "svc", "to": "store" },
+      { "from": "svc", "to": "cache" },
+      { "from": "svc", "to": "counters" }
+    ]
+  }
+}

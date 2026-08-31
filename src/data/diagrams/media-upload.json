@@ -1,0 +1,49 @@
+{
+  "basic": {
+    "nodes": [
+      { "id": "client", "label": "Client", "x": 110, "y": 110, "description": "Sends the whole photo or video as a multipart POST to the application server and waits for the response." },
+      { "id": "app", "label": "App Server", "x": 370, "y": 110, "description": "Receives the full media payload in-process, then writes it somewhere — the app tier is now on the bandwidth path for every byte uploaded." },
+      { "id": "store", "label": "Server Disk + DB Row", "x": 640, "y": 110, "description": "Bytes saved to local disk (or a BLOB column) and a post row written in the same request. No resizing, no redundancy, no separation of concerns." }
+    ],
+    "edges": [
+      { "from": "client", "to": "app" },
+      { "from": "app", "to": "store" }
+    ]
+  },
+  "scaled": {
+    "nodes": [
+      { "id": "client", "label": "Client", "x": 90, "y": 110, "description": "Asks the upload service for a pre-signed URL, then PUTs the bytes straight to object storage — the app tier never sees the payload." },
+      { "id": "upload", "label": "Upload Service", "x": 320, "y": 55, "description": "Issues a short-lived, single-use pre-signed URL and, once the client confirms the upload, enqueues a processing job. Small control-plane requests only." },
+      { "id": "objstore", "label": "Object Storage", "x": 560, "y": 55, "description": "Durable blob store that receives the client's PUT directly and holds the original upload." },
+      { "id": "queue", "label": "Processing Queue", "x": 320, "y": 165, "description": "Buffers upload-complete events; decouples the fast upload from the slower transcode/resize work and absorbs bursts." },
+      { "id": "workers", "label": "Transcode / Resize Workers", "x": 570, "y": 165, "description": "Pull jobs, read the original from object storage, generate the needed derivatives, and write them back. Retried on failure." },
+      { "id": "metadb", "label": "Post Row (Metadata DB)", "x": 830, "y": 165, "description": "Committed only after every required derivative exists. This is the moment the post becomes visible and eligible for fan-out." }
+    ],
+    "edges": [
+      { "from": "client", "to": "upload" },
+      { "from": "client", "to": "objstore" },
+      { "from": "upload", "to": "queue" },
+      { "from": "queue", "to": "workers" },
+      { "from": "workers", "to": "objstore" },
+      { "from": "workers", "to": "metadb" }
+    ]
+  },
+  "advanced": {
+    "nodes": [
+      { "id": "client", "label": "Client (chunked)", "x": 90, "y": 110, "description": "Uploads in resumable chunks with a session ID; a dropped connection resumes from the last acked chunk instead of restarting a 200MB video." },
+      { "id": "objstore", "label": "Object Storage", "x": 320, "y": 110, "description": "Assembles the chunks into the original object and emits a completion event." },
+      { "id": "pipeline", "label": "Processing Pipeline", "x": 560, "y": 55, "description": "Fans one job into a graph of work: probe media, choose an encoding profile, then generate every rung of the ladder in parallel." },
+      { "id": "ladder", "label": "Derivative Ladder", "x": 800, "y": 55, "description": "Multiple resolutions and formats per upload (thumbnail through full-size; H.264/AV1 renditions for video), each written back to object storage." },
+      { "id": "prewarm", "label": "CDN Pre-warm", "x": 800, "y": 165, "description": "Pushes the most-requested derivatives to edge caches before the post goes live, so the first followers to load it hit a warm edge." },
+      { "id": "publish", "label": "Commit + Fan-out", "x": 560, "y": 165, "description": "Post row committed and the ID handed to the feed service. Everything upstream had to succeed for this to happen." }
+    ],
+    "edges": [
+      { "from": "client", "to": "objstore" },
+      { "from": "objstore", "to": "pipeline" },
+      { "from": "pipeline", "to": "ladder" },
+      { "from": "ladder", "to": "prewarm" },
+      { "from": "ladder", "to": "publish" },
+      { "from": "prewarm", "to": "publish" }
+    ]
+  }
+}

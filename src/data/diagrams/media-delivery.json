@@ -1,0 +1,37 @@
+{
+  "basic": {
+    "nodes": [
+      { "id": "client", "label": "Client", "x": 110, "y": 110, "description": "Requests an image by URL. Every viewer, everywhere, hits the same place." },
+      { "id": "origin", "label": "Object Storage Origin", "x": 400, "y": 110, "description": "Serves every read directly. Bandwidth, latency, and cost all scale linearly with view count — and views dwarf uploads." }
+    ],
+    "edges": [
+      { "from": "client", "to": "origin" }
+    ]
+  },
+  "scaled": {
+    "nodes": [
+      { "id": "client", "label": "Client", "x": 90, "y": 110, "description": "Requests media from a nearby CDN edge, chosen by DNS / anycast for lowest latency." },
+      { "id": "edge", "label": "CDN Edge (PoP)", "x": 330, "y": 110, "description": "Caches media objects close to users. A hit — the overwhelming majority — never touches the backend at all." },
+      { "id": "origin", "label": "Object Storage Origin", "x": 610, "y": 110, "description": "Only sees traffic on an edge cache miss. Objects are immutable, so cached copies never need invalidation." }
+    ],
+    "edges": [
+      { "from": "client", "to": "edge" },
+      { "from": "edge", "to": "origin" }
+    ]
+  },
+  "advanced": {
+    "nodes": [
+      { "id": "client", "label": "Client", "x": 90, "y": 110, "description": "Sends its viewport size, pixel density, and format support so the response can be the smallest sufficient derivative." },
+      { "id": "edge", "label": "CDN Edge", "x": 300, "y": 110, "description": "First cache tier. On a miss, coalesces concurrent requests for the same object into one upstream fetch." },
+      { "id": "shield", "label": "Regional Shield", "x": 520, "y": 110, "description": "Mid-tier cache shared by all edges in a region. The first viewer in a region pays the origin fetch; everyone after is served from here." },
+      { "id": "origin", "label": "Object Storage Origin", "x": 760, "y": 55, "description": "Reached only on a shield miss. Effective request-amplification from viewer to origin is a tiny fraction of one." },
+      { "id": "abr", "label": "Adaptive Bitrate (video)", "x": 760, "y": 165, "description": "Video served as segmented renditions; the player steps up or down the ladder as bandwidth changes, each segment cached like any other object." }
+    ],
+    "edges": [
+      { "from": "client", "to": "edge" },
+      { "from": "edge", "to": "shield" },
+      { "from": "shield", "to": "origin" },
+      { "from": "edge", "to": "abr" }
+    ]
+  }
+}
